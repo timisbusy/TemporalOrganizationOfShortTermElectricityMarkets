@@ -15,43 +15,44 @@ module PostAnalysisClusterWeightedPrice
 
 using DataFrames, XLSX, Plots
 
-include("./post_analysis_cluster_balancing_dispatch.jl")
+include("./post_analysis_cluster_common.jl")
 include("./post_analysis_weighted_price.jl")
 
-const M = PostAnalysisClusterBalancingDispatch
+const CC = PostAnalysisClusterCommon
 const W = PostAnalysisWeightedPrice
+const C = W.PostAnalysisCommon
 const DESIGNS = ["fixed_36" => "Fixed Horizon", "rolling_36" => "Rolling Horizon"]
 const MEAN = W.SUMMARY_STATISTICS[1]
 const STD = W.SUMMARY_STATISTICS[3]
 
 # design label => summary column vector (W.SUMMARY_STATISTICS order) for one cluster and storage variant, or nothing if a run is missing
-function ClusterSummary(cluster, suffix; time_range = M.DEFAULT_TIME_RANGE, results_dir = "results")
+function ClusterSummary(cluster, suffix; time_range = CC.DEFAULT_TIME_RANGE, results_dir = "results")
 	paths = Dict{String,String}()
 	for (design, label) in DESIGNS
-		name = "Cluster$(cluster)_$(design)_$(M.CLUSTER_RANGES[cluster])$suffix"
+		name = "Cluster$(cluster)_$(design)_$(CC.CLUSTER_RANGES[cluster])$suffix"
 		try
-			paths[label] = M.LatestResultsDir(name; results_dir = results_dir)
+			paths[label] = CC.ClusterRunDir(cluster, design, suffix; results_dir = results_dir)
 			isfile(joinpath(paths[label], "transactions.xlsx")) || error("no transactions") # a failed run leaves a directory without results
 		catch
 			@warn "no complete results directory for $name - cluster $cluster skipped"
 			return nothing
 		end
 	end
-	prices = Dict(label => W.WeightedPriceByMTU(M.PostAnalysisCommon.LoadCaseFile(paths, label, "transactions.xlsx"), time_range, :energy)
+	prices = Dict(label => W.WeightedPriceByMTU(C.LoadCaseFile(paths, label, "transactions.xlsx"), time_range, :energy)
 		for (_, label) in DESIGNS)
 	summary = W.SummaryTable(prices, last.(DESIGNS))
 	return Dict(label => summary[!, Symbol(label)] for (_, label) in DESIGNS)
 end
 
-function PerformAnalysis(; clusters = 1:length(M.CLUSTER_RANGES), time_range = M.DEFAULT_TIME_RANGE, results_dir = "results", lock_demand = false,
-		output_base = M.PostAnalysisCommon.NewAnalysisOutputDir(Dict("results_dir" => results_dir);
+function PerformAnalysis(; clusters = 1:length(CC.CLUSTER_RANGES), time_range = CC.DEFAULT_TIME_RANGE, results_dir = "results", lock_demand = false,
+		output_base = C.NewAnalysisOutputDir(Dict("results_dir" => results_dir);
 			label = "cluster_weighted_price" * (lock_demand ? "_demand_locked" : "")))
 	folder = "cluster_weighted_price" * (lock_demand ? "_demand_locked" : "")
 	analysis_dir_path = joinpath(output_base, folder)
 	mkpath(analysis_dir_path)
 	lock_suffix = lock_demand ? "_lock_demand" : ""
 	tables = Pair{String,DataFrame}[]
-	for (storage, suffix) in M.STORAGE_VARIANTS
+	for (storage, suffix) in CC.STORAGE_VARIANTS
 		table = DataFrame(Cluster = Int[], Design = String[])
 		for stat in W.SUMMARY_STATISTICS
 			table[!, stat] = Union{Missing,Float64}[]
@@ -95,7 +96,7 @@ function PlotMeanStd(table, storage, lock_demand, ymax, path)
 		Plots.scatter!(p, (1:length(clusters)) .+ offset, means; yerror = stds, color = W.LINE_COLORS[i], markersize = 7,
 			markerstrokecolor = W.LINE_COLORS[i], markerstrokewidth = 2, label = "$label (mean ± std)")
 	end
-	M.PostAnalysisCommon.SaveFigure(p, path)
+	C.SaveFigure(p, path)
 	return p
 end
 
