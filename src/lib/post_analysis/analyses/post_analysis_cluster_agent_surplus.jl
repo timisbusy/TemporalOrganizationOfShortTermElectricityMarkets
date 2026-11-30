@@ -19,24 +19,25 @@ using DataFrames, XLSX, Plots
 include("./post_analysis_cluster_balancing_dispatch.jl")
 
 const M = PostAnalysisClusterBalancingDispatch
+const CC = M.PostAnalysisClusterCommon
 const SURPLUS = Symbol("Surplus (€)")
 const AGENTS = M.PostAnalysisBalancingTradeQuantities.AGENTS
 
 # agent => surplus (€) for one cluster, design and storage variant
-function ClusterSurpluses(cluster, design, suffix; time_range = M.DEFAULT_TIME_RANGE, results_dir = "results")
-	path = M.LatestResultsDir("Cluster$(cluster)_$(design)_$(M.CLUSTER_RANGES[cluster])$suffix"; results_dir = results_dir)
+function ClusterSurpluses(cluster, design, suffix; time_range = CC.DEFAULT_TIME_RANGE, results_dir = "results")
+	path = CC.ClusterRunDir(cluster, design, suffix; results_dir = results_dir)
 	indicators = M.PostAnalysisCommon.CalculateCaseEnergyIndicators(Dict("case" => path), "case"; time_range = time_range).agent_indicators
 	return Dict(agent => Float64(indicators[indicators.Agent .== agent, SURPLUS][1]) for agent in AGENTS)
 end
 
-function PerformAnalysis(; clusters = 1:length(M.CLUSTER_RANGES), time_range = M.DEFAULT_TIME_RANGE, results_dir = "results",
+function PerformAnalysis(; clusters = 1:length(CC.CLUSTER_RANGES), time_range = CC.DEFAULT_TIME_RANGE, results_dir = "results",
 		output_base = M.PostAnalysisCommon.NewAnalysisOutputDir(Dict("results_dir" => results_dir); label = "cluster_agent_surplus"))
 	analysis_dir_path = joinpath(output_base, "cluster_agent_surplus")
 	mkpath(analysis_dir_path)
 	net = M.PostAnalysisBalancingTradeQuantities.NET # the plotting code reads this key; here it holds the surplus difference
 	sheets = Pair{String,DataFrame}[]
 	differences = Pair{String,Any}[]
-	for (storage, suffix) in M.STORAGE_VARIANTS
+	for (storage, suffix) in CC.STORAGE_VARIANTS
 		fixed = Dict(c => ClusterSurpluses(c, "fixed_36", suffix; time_range = time_range, results_dir = results_dir) for c in clusters)
 		rolling = Dict(c => ClusterSurpluses(c, "rolling_36", suffix; time_range = time_range, results_dir = results_dir) for c in clusters)
 		table = DataFrame(Cluster = String[], Agent = String[], Fixed = Float64[], Rolling = Float64[], Difference = Float64[], PercentChange = Float64[])

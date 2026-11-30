@@ -1,7 +1,8 @@
 # Which technologies are dispatched in the balancing segment, across the experiment clusters: for each cluster, the net
 # quantity (MWh) each agent/technology traded in the balancing segment (Segment == Balancing transactions, see
 # PostAnalysisBalancingTradeQuantities) over the analysed range, as one grouped bar per technology, with the clusters
-# grouped by season (SEASON_GROUPS: winter 3,6,7,8; Spring/Summer 1,2,4,5) like PostAnalysisClusterFixedVsRolling.
+# grouped by season (PostAnalysisClusterCommon.SEASON_GROUPS: winter 3,6,7,8; Spring/Summer 1,2,4,5) like
+# PostAnalysisClusterDesignComparison.
 # Positive = the technology was dispatched up (more generation/charging-out, or more demand served), negative = down,
 # i.e. the net of its balancing adjustments to what it had traded in earlier clearings. Technologies the lock keeps out
 # of the balancing segment (all zero in every cluster) are left out of the plot but kept in the xlsx.
@@ -19,26 +20,14 @@ using DataFrames, XLSX, Plots
 
 include("../post_analysis_common.jl")
 include("./post_analysis_balancing_trade_quantities.jl")
+include("./post_analysis_cluster_common.jl")
 
-const CLUSTER_RANGES = [
-	"20240726_20240731", "20240919_20240924", "20241104_20241109", "20250304_20250309",
-	"20250506_20250511", "20251031_20251105", "20251103_20251108", "20251106_20251111",
-]
+const CC = PostAnalysisClusterCommon
 const DESIGNS = ["fixed_36" => "Fixed 36h", "rolling_36" => "Rolling 36h"]
-const STORAGE_VARIANTS = ["small" => "", "large" => "_high_storage"] # label => suffix of the run name (the existing runs keep their _high_storage names)
-const SEASON_GROUPS = ["Winter" => [3, 6, 7, 8], "Spring/Summer" => [1, 2, 4, 5]]
-const DEFAULT_TIME_RANGE = 24:167 # the 6 analysed days of the cluster experiments (1 day spin-up)
-
-function LatestResultsDir(experiment_name; results_dir = "results")
-	pattern = Regex("^\\d+_" * experiment_name * "\$")
-	candidates = sort(filter(d -> occursin(pattern, d), readdir(results_dir)); by = d -> parse(Int, first(split(d, "_"))))
-	isempty(candidates) && throw("no results directory for experiment $experiment_name under $results_dir")
-	return joinpath(results_dir, last(candidates))
-end
 
 # agent => metric => MWh for one cluster, design and storage variant
-function ClusterQuantities(cluster, design, suffix; time_range = DEFAULT_TIME_RANGE, results_dir = "results")
-	path = LatestResultsDir("Cluster$(cluster)_$(design)_$(CLUSTER_RANGES[cluster])$suffix"; results_dir = results_dir)
+function ClusterQuantities(cluster, design, suffix; time_range = CC.DEFAULT_TIME_RANGE, results_dir = "results")
+	path = CC.ClusterRunDir(cluster, design, suffix; results_dir = results_dir)
 	transactions = PostAnalysisCommon.LoadCaseFile(Dict("case" => path), "case", "transactions.xlsx")
 	return PostAnalysisBalancingTradeQuantities.BalancingTradeQuantities(transactions, time_range)
 end
@@ -75,23 +64,11 @@ end
 # quantities_by_cluster: cluster => agent => metric => MWh; agents and ylims are shared across the figures
 function PlotDispatch(quantities_by_cluster, title, ylabel, analysis_dir_path, file_name, agents, (ymin, ymax, span))
 	net = PostAnalysisBalancingTradeQuantities.NET
-	groups = filter(g -> !isempty(g[2]), [(label, filter(c -> haskey(quantities_by_cluster, c), members)) for (label, members) in SEASON_GROUPS])
-	positions = Dict{Int,Float64}()
-	slot = 0.0
-	group_centres = Float64[]
-	for (_, members) in groups
-		first_slot = slot + 1
-		for c in members
-			slot += 1
-			positions[c] = slot
-		end
-		push!(group_centres, (first_slot + slot) / 2)
-		slot += 1 # gap between the groups
-	end
-	ordered = [c for (_, members) in groups for c in members]
+	layout = CC.SeasonLayout(collect(keys(quantities_by_cluster)))
+	positions, ordered = layout.positions, layout.ordered
 	width = 0.8 / length(agents)
 	p = Plots.plot(ylabel = ylabel, title = title,
-		xticks = (getindex.(Ref(positions), ordered), ["C$c" for c in ordered]), xlims = (0.4, slot - 0.4),
+		xticks = (getindex.(Ref(positions), ordered), ["C$c" for c in ordered]), xlims = layout.xlims,
 		ylims = (ymin, ymax), legend = :outertopright, size = (1100, 550),
 		left_margin = 10Plots.mm, bottom_margin = 8Plots.mm)
 	for (k, agent) in enumerate(agents)
@@ -100,19 +77,17 @@ function PlotDispatch(quantities_by_cluster, title, ylabel, analysis_dir_path, f
 			label = PostAnalysisBalancingTradeQuantities.DisplayName(agent))
 	end
 	Plots.hline!(p, [0.0]; color = :black, label = "")
-	for ((label, _), centre) in zip(groups, group_centres)
-		Plots.annotate!(p, centre, ymin + 0.035 * span, Plots.text(label, 11, :bold))
-	end
+	CC.AnnotateSeasons!(p, layout, ymin, span)
 	savefig(p, joinpath(analysis_dir_path, file_name))
 	return p
 end
 
-function PerformAnalysis(; clusters = 1:length(CLUSTER_RANGES), time_range = DEFAULT_TIME_RANGE, results_dir = "results",
+function PerformAnalysis(; clusters = 1:length(CC.CLUSTER_RANGES), time_range = CC.DEFAULT_TIME_RANGE, results_dir = "results",
 		output_base = PostAnalysisCommon.NewAnalysisOutputDir(Dict("results_dir" => results_dir); label = "cluster_balancing_traded_quantity"))
 	analysis_dir_path = joinpath(output_base, "cluster_balancing_traded_quantity")
 	mkpath(analysis_dir_path)
 	sheets = Pair{String,DataFrame}[]
-	variants = [(design, design_label, storage, suffix) for (design, design_label) in DESIGNS for (storage, suffix) in STORAGE_VARIANTS]
+	variants = [(design, design_label, storage, suffix) for (design, design_label) in DESIGNS for (storage, suffix) in CC.STORAGE_VARIANTS]
 	quantities_by_variant = [Dict(c => ClusterQuantities(c, design, suffix; time_range = time_range, results_dir = results_dir) for c in clusters) for (design, _, _, suffix) in variants]
 	agents = ActiveAgents(quantities_by_variant) # the same technologies and y range in every figure, so they can be compared
 	if !isempty(agents)
@@ -130,7 +105,7 @@ function PerformAnalysis(; clusters = 1:length(CLUSTER_RANGES), time_range = DEF
 	by_variant = Dict((design, storage) => q for ((design, _, storage, _), q) in zip(variants, quantities_by_variant))
 	differences = [storage => Dict(c => Dict(a => Dict(m => by_variant[("rolling_36", storage)][c][a][m] - by_variant[("fixed_36", storage)][c][a][m]
 					for m in PostAnalysisBalancingTradeQuantities.METRICS) for a in PostAnalysisBalancingTradeQuantities.AGENTS) for c in clusters)
-				for (storage, _) in STORAGE_VARIANTS]
+				for (storage, _) in CC.STORAGE_VARIANTS]
 	diff_agents = ActiveAgents(last.(differences))
 	if !isempty(diff_agents)
 		diff_ylimits = SharedYLimits(last.(differences), diff_agents)
