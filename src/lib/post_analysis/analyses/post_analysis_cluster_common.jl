@@ -17,7 +17,7 @@ const CLUSTER_RANGES = [
 	"20240726_20240731", "20240919_20240924", "20241104_20241109", "20250304_20250309",
 	"20250506_20250511", "20251031_20251105", "20251103_20251108", "20251106_20251111",
 ]
-const STORAGE_VARIANTS = ["regular" => "", "high" => "_high_storage"] # label => suffix of the run name
+const STORAGE_VARIANTS = ["small" => "", "large" => "_high_storage"] # label => suffix of the run name (the existing runs keep their _high_storage names)
 const SEASON_GROUPS = ["Winter" => [3, 6, 7, 8], "Spring/Summer" => [1, 2, 4, 5]]
 const DEFAULT_TIME_RANGE = 24:167 # the 6 analysed days of the cluster experiments (1 day spin-up)
 

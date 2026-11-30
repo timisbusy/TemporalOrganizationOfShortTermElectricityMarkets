@@ -462,8 +462,8 @@ end
 			q = balancing[balancing.Agent .== agent, "Quantity (MWh)"]
 			@test quantities[agent][B.NET] ≈ sum(q)
 			@test quantities[agent][B.GROSS] ≈ sum(abs, q)
-			@test quantities[agent][B.INCREASES] + quantities[agent][B.DECREASES] ≈ quantities[agent][B.NET]
-			@test quantities[agent][B.INCREASES] - quantities[agent][B.DECREASES] ≈ quantities[agent][B.GROSS]
+			@test quantities[agent][B.UP] + quantities[agent][B.DOWN] ≈ quantities[agent][B.NET] # supply agents
+			@test quantities[agent][B.UP] - quantities[agent][B.DOWN] ≈ quantities[agent][B.GROSS]
 		end
 	end
 
@@ -473,7 +473,60 @@ end
 		@test early <= all_mtus
 	end
 
-	@testset "float noise is reported as zero" begin
+	@testset "demand agents' up and down balancing are mirrored" begin
+		q = [3.0, -2.0, 5.0]
+		supply = B.TradeQuantities(q)
+		demand = B.TradeQuantities(q; demand=true)
+		@test (supply[B.UP], supply[B.DOWN]) == (8.0, -2.0)
+		@test (demand[B.UP], demand[B.DOWN]) == (2.0, -8.0) # consumption reduction is up balancing
+		@test B.IsDemandAgent("1D_HighBid") && !B.IsDemandAgent("5G_Peak") && !B.IsDemandAgent("Storage")
+	end
+
+	@testset "net trades per wind segment: shares of the total of the trading agents; wind change and spillage rows" begin
+		# MTU 1: wind falls by 100. Storage +80, peak +30, wind trade -110 (= dA - 10 more spillage), demand 0.
+		# MTU 2: wind rises by 50. Storage -20, peak -10, demand consumes 15 more, wind trade 45 (5 more spillage).
+		net = Dict("Storage" => Dict(1 => 80.0, 2 => -20.0), "5G_Peak" => Dict(1 => 30.0, 2 => -10.0),
+			"1D_HighBid" => Dict(2 => 15.0), "6G_Wind" => Dict(1 => -110.0, 2 => 45.0))
+		for (t, total) in ((1, 80 + 30 - 110), (2, -20 - 10 - 15 + 45)) # the balancing transactions net to zero in each MTU
+			@test total == 0
+		end
+		out = B.WindResponseMetrics(net, Dict(1 => -100.0, 2 => 50.0))
+		trading = ["Storage", "5G_Peak", "1D_HighBid"]
+		# wind-decrease MTUs: agents' nets 80, 30, 0 (total 110); wind-increase MTUs: -20, -10, -15 (total -45)
+		@test out["Storage"][B.UP_SHARE] ≈ 100 * 80 / 110 && out["5G_Peak"][B.UP_SHARE] ≈ 100 * 30 / 110 && out["1D_HighBid"][B.UP_SHARE] ≈ 0.0
+		@test sum(out[a][B.UP_SHARE] for a in trading) ≈ 100
+		@test out["Storage"][B.DOWN_SHARE] ≈ 100 * 20 / 45 && out["5G_Peak"][B.DOWN_SHARE] ≈ 100 * 10 / 45 && out["1D_HighBid"][B.DOWN_SHARE] ≈ 100 * 15 / 45
+		@test sum(out[a][B.DOWN_SHARE] for a in trading) ≈ 100
+		@test ismissing(out[B.SPILL_AGENT][B.UP_SHARE]) && ismissing(out[B.SPILL_AGENT][B.DOWN_SHARE]) # spillage is not a trade
+		@test !haskey(out, "6G_Wind") # wind is the reference, not a trading agent
+		# the MWh nets behind the shares (injection-positive in both segments)
+		@test out["Storage"][B.RESPONSE_TO_FALL] ≈ 80 && out["5G_Peak"][B.RESPONSE_TO_FALL] ≈ 30 && out["1D_HighBid"][B.RESPONSE_TO_FALL] ≈ 0 && out[B.SPILL_AGENT][B.RESPONSE_TO_FALL] ≈ -10
+		@test out["Storage"][B.RESPONSE_TO_RISE] ≈ -20 && out["5G_Peak"][B.RESPONSE_TO_RISE] ≈ -10 && out["1D_HighBid"][B.RESPONSE_TO_RISE] ≈ -15 && out[B.SPILL_AGENT][B.RESPONSE_TO_RISE] ≈ -5
+		# in each segment the agents plus the spillage add up to minus the wind forecast change
+		@test sum(out[a][B.RESPONSE_TO_FALL] for a in [trading; B.SPILL_AGENT]) ≈ -out[B.CAUSE_AGENT][B.RESPONSE_TO_FALL] ≈ 100
+		@test sum(out[a][B.RESPONSE_TO_RISE] for a in [trading; B.SPILL_AGENT]) ≈ -out[B.CAUSE_AGENT][B.RESPONSE_TO_RISE] ≈ -50
+		# a demand agent that only consumed MORE in a wind-decrease MTU: nothing it did is an up transaction, but its net there is negative
+		against = B.WindResponseMetrics(Dict("1D_HighBid" => Dict(1 => 40.0), "Storage" => Dict(1 => 140.0), "6G_Wind" => Dict(1 => -100.0)), Dict(1 => -100.0))
+		@test against["1D_HighBid"][B.RESPONSE_TO_FALL] ≈ -40 && against["1D_HighBid"][B.UP_SHARE] ≈ -40
+		@test B.TradeQuantities([40.0]; demand=true)[B.UP] == 0.0 # the per-transaction up balancing row stays 0
+		cause = out[B.CAUSE_AGENT]
+		@test cause[B.NET] ≈ -50 && cause[B.UP] ≈ 100 && cause[B.DOWN] ≈ -50 && cause[B.GROSS] ≈ 150 && ismissing(cause[B.UP_SHARE])
+		@test cause[B.RESPONSE_TO_FALL] ≈ -100 && cause[B.RESPONSE_TO_RISE] ≈ 50 # the wind change itself, with its own sign
+		spill = out[B.SPILL_AGENT]
+		@test spill[B.NET] ≈ -15 && spill[B.UP] ≈ 0 && spill[B.DOWN] ≈ -15 # -(10 + 5) more spillage, both withdrawals
+		quiet = B.WindResponseMetrics(Dict("Storage" => Dict(1 => 0.0), "6G_Wind" => Dict(1 => 0.0)), Dict(1 => 0.0))
+		@test ismissing(quiet["Storage"][B.UP_SHARE]) && ismissing(quiet["Storage"][B.DOWN_SHARE]) # nothing traded, no shares
+	end
+
+	@testset "without a wind forecast change the share rows are missing; with it they are filled in" begin
+		@test all(ismissing, [q[m] for q in values(B.BalancingTradeQuantities(tx, 0:10)) for m in B.SHARE_METRICS])
+		with_change = B.BalancingTradeQuantities(tx, 0:10; wind_forecast_change=Dict(t => -1.0 for t in 0:10))
+		@test B.SPILL_AGENT in keys(with_change) && B.CAUSE_AGENT in keys(with_change)
+		@test ismissing(with_change["6G_Wind"][B.UP_SHARE]) # wind has no share
+		@test all(ismissing, [with_change["6G_Wind"][m] for m in B.NEED_METRICS]) && !ismissing(with_change["Storage"][B.RESPONSE_TO_FALL])
+	end
+
+@testset "float noise is reported as zero" begin
 		@test B.TradeQuantities([1.5, -1.5 + 1e-13])[B.NET] == 0.0
 	end
 
@@ -485,21 +538,22 @@ end
 		q = B.BalancingTradeQuantities(tx, 0:10; agents=["4G_Shoulder", "3G_Base"])
 		by_case = Dict("A" => q, "B" => q, "C" => q)
 		adjacent = B.BuildTable(by_case, ["A", "B", "C"]; agents=["4G_Shoulder", "3G_Base"])
-		@test nrow(adjacent) == 2 * length(B.METRICS)
+		@test nrow(adjacent) == 2 * length(B.TABLE_METRICS)
 		@test names(adjacent)[end-1:end] == ["B vs A (MWh)", "C vs B (MWh)"]
 		subject = B.BuildTable(by_case, ["A", "B", "C"]; agents=["4G_Shoulder", "3G_Base"], compare_to_subject=true)
 		@test names(subject)[end-1:end] == ["C vs A (MWh)", "C vs B (MWh)"]
 		scaled = Dict(agent => Dict(m => 2v for (m, v) in metrics) for (agent, metrics) in q)
 		diffs = B.BuildTable(Dict("A" => q, "B" => scaled), ["A", "B"]; agents=["4G_Shoulder", "3G_Base"])
-		@test diffs[!, "B vs A (MWh)"] == diffs.B .- diffs.A # MWh differences, not percentages
+		@test isequal(diffs[!, "B vs A (MWh)"], diffs.B .- diffs.A) # MWh differences, not percentages (missing where a share is missing)
 	end
 
-	@testset "the LaTeX table is reduced to energy traded, plus storage increases and decreases" begin
+	@testset "the LaTeX table shows net, up, down and the shares for every agent but the locked generators" begin
 		by_case = Dict("A" => B.BalancingTradeQuantities(tx, 0:10), "B" => B.BalancingTradeQuantities(tx, 0:10))
 		tex = B.TexTable(B.BuildTable(by_case, ["A", "B"]))
 		@test !any(in(["Base", "Shoulder", "Solar"]), tex.Agent)
-		@test Set(tex.Metric) == Set(["Net energy traded (MWh)", "Energy increases (MWh)", "Energy decreases (MWh)"])
-		@test Set(tex[tex.Metric .!= "Net energy traded (MWh)", :Agent]) == Set(["Storage"])
+		@test Set(tex.Metric) == Set(["Net energy traded (MWh)", "Up balancing (MWh)", "Down balancing (MWh)", B.UP_SHARE, B.DOWN_SHARE])
+		@test all(a -> count(==(a), tex.Agent) == 5, unique(tex.Agent)) # every shown agent has all five rows
+		@test B.FormatThousands(1234567.8) == "1,234,568" && B.FormatThousands(-1349.4) == "-1,349" && B.FormatShare(12.345) == "12.3" && B.FormatShare(-0.01) == "0.0"
 		@test sort(unique(tex.Agent)) == sort(["High Bid", "Moderate Bid", "Peak", "Wind", "Storage"])
 	end
 
@@ -511,6 +565,12 @@ end
 			df = B.PerformAnalysis(Dict("Case A" => case_path, "Case B" => case_path); cases=["Case A", "Case B"], output_base=joinpath(dir, "out"), time_range=0:10)
 			@test isfile(joinpath(dir, "out", "balancing_trade_quantities", "balancing_trade_quantities.xlsx"))
 			@test "Case B vs Case A (MWh)" in names(df)
+			# the workbook has the segment table and the interpretation only (no per-transaction trades sheet)
+			sheets = XLSX.sheetnames(XLSX.readxlsx(joinpath(dir, "out", "balancing_trade_quantities", "balancing_trade_quantities.xlsx")))
+			@test sheets == ["up-down segments", "interpretation"]
+			interpretation = XLSX.readtable(joinpath(dir, "out", "balancing_trade_quantities", "balancing_trade_quantities.xlsx"), "interpretation")
+			text = lowercase(join(vcat(string.(interpretation.data[1]), string.(interpretation.data[2])), " "))
+			@test !occursin("response", text) && !occursin("cause", text)
 		end
 	end
 end
@@ -555,7 +615,7 @@ end
 			@test "B vs A" in names(totals)
 			@test totals[totals.Indicator .== "Solar Spillage (MWh)", "A"] == [4.0]
 			file = joinpath(dir, "out", "spillage", "spillage.xlsx")
-			@test XLSX.sheetnames(XLSX.readxlsx(file)) == ["totals", "daily_average", "interpretation"]
+			@test XLSX.sheetnames(XLSX.readxlsx(file)) == ["totals", "interpretation"]
 			@test isfile(joinpath(dir, "out", "spillage", "spillage.tex"))
 		end
 	end

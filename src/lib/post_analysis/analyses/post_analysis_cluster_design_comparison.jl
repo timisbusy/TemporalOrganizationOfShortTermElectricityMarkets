@@ -3,7 +3,7 @@
 # with the clusters grouped by season (PostAnalysisClusterCommon.SEASON_GROUPS: winter 3,6,7,8; Spring/Summer 1,2,4,5).
 # The default pair is fixed_36 (base) vs rolling_36 (subject); PostAnalysisClusterWindowLength uses it for
 # rolling_36 vs rolling_72.
-# One figure per storage variant (regular, high) and per KPI view:
+# One figure per storage variant (small, large) and per KPI view:
 #   - "energy": the energy-only KPIs (final_dispatch_decisions_energy.xlsx), the default KPI export;
 #   - "total":  the KPIs of the total (delivered) dispatch, energy + balancing.
 # The two views can differ noticeably (the energy-only plan is not a physical dispatch for storage - see

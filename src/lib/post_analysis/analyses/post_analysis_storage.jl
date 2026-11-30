@@ -8,6 +8,7 @@ include("../post_analysis_common.jl")
 # both ends inclusive - nothing (the default) covers the days of the window the runs' own configs
 # define (see PostAnalysisCommon.ResolveTimeRange/DayRange); pass e.g. 3:367 for the full-year 2025 runs
 function PerformAnalysis(case_paths; cases=PostAnalysisCommon.CASES, output_base=PostAnalysisCommon.NewAnalysisOutputDir(case_paths), day_range=nothing, compare_to_subject=true)
+	PostAnalysisCommon.SetPlotMark!(case_paths, cases)
 	day_range === nothing && (day_range = PostAnalysisCommon.DayRange(PostAnalysisCommon.ResolveTimeRange(nothing, case_paths, cases; output_base=output_base)))
 
 	analysis_dir_path = "$output_base/post_analysis_storage"
@@ -30,12 +31,13 @@ function PerformAnalysis(case_paths; cases=PostAnalysisCommon.CASES, output_base
 	end
 	# println(dvs)
 
-	metrics = ["Charge [MWh/day]","Discharge [MWh/day]","Net discharge [MWh/day]","Total throughput [MWh/day]"]
+	# totals over the whole analysed test range (not per day)
+	metrics = ["Charge [MWh]","Discharge [MWh]","Net discharge [MWh]","Total throughput [MWh]"]
 
 	storage_analysis_df = DataFrame(Metric=metrics)
 	for (case, dd) in dds
 		(discharge_total,charge_total,discharge_per_day,charge_per_day) = PrintStorageDetails(case, dd)
-		storage_analysis_df[!,Symbol(case)] = [charge_per_day,discharge_per_day,discharge_per_day-charge_per_day,charge_per_day+discharge_per_day]
+		storage_analysis_df[!,Symbol(case)] = [charge_total,discharge_total,discharge_total-charge_total,charge_total+discharge_total]
 	end
 
 	# one "{subject} vs {base} Change"/"{subject} vs {base} % Change" pair per base case - cases[end]
@@ -103,8 +105,8 @@ function NetDischargePerHour(dds, cases, analysis_dir_path)
     display(pNetDischarge)
     display(pNetDischargeStdDev)
 
-	savefig(pNetDischarge, "$analysis_dir_path/net_discharge.png")
-	savefig(pNetDischargeStdDev, "$analysis_dir_path/net_discharge_st_dev.png")
+	PostAnalysisCommon.SaveFigure(pNetDischarge, "$analysis_dir_path/net_discharge.png")
+	PostAnalysisCommon.SaveFigure(pNetDischargeStdDev, "$analysis_dir_path/net_discharge_st_dev.png")
 end
 
 function LoadFile(filepath)
