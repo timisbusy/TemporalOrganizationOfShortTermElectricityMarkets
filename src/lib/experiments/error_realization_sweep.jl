@@ -80,10 +80,11 @@ function LoadDesign(config_file::String, sweep_id::String, label::String)
     return (config=config, longest=longest, time_period_range=range(0, last_mtu))
 end
 
-# Clears one design against one realization and returns its KPIs and how many clearings were not OPTIMAL.
-function ClearDesign(design, seed::Int)
+# Clears every market of one design against the given wind forecast errors (the loop of ClearMarket.ClearSimple
+# without its exports and plots) and returns the market results and how many clearings were not OPTIMAL.
+function ClearRealization(design, wind_forecast_errors)
     config = design.config
-    config[:wind_forecast_errors] = WindErrorsForSeed(config, length(design.time_period_range), design.longest, seed)
+    config[:wind_forecast_errors] = wind_forecast_errors
 
     market_sequence = ClearMarket.MarketSequence.GenerateMarketSequence(config[:marketSequence], design.time_period_range)
     marketresult = ClearMarket.MarketDataStorage.MakeMarketResultContainer()
@@ -102,6 +103,14 @@ function ClearDesign(design, seed::Int)
             ClearMarket.MarketDataStorage.AddMarketResult!(marketresult, m, t, market[:name])
         end
     end
+
+    return (marketresult=marketresult, n_non_optimal=n_non_optimal)
+end
+
+# Clears one design against one realization and returns its KPIs and how many clearings were not OPTIMAL.
+function ClearDesign(design, seed::Int)
+    config = design.config
+    (marketresult, n_non_optimal) = ClearRealization(design, WindErrorsForSeed(config, length(design.time_period_range), design.longest, seed))
 
     test_range = range(config[:timePeriodsPerDay] * config[:samplePeriodExcludeSpinUp], config[:timePeriodsPerDay] * (config[:clearForDays] - config[:samplePeriodExcludeEnd]) - 1)
     MDS = ClearMarket.MarketDataStorage
