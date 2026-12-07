@@ -1,6 +1,7 @@
 # Runs the fixed 36 and rolling 36 designs of an experiment cluster against many wind forecast error realizations
 # (demand not locked in the balancing MTU) and records, per seed and design:
-#   - SEW of the energy segment
+#   - SEW of the energy segment, and the combined SEW of the energy and balancing segments (the final dispatch)
+#   - storage state of charge entering the analysed MTUs and at the end of the last one (neither SEW values it)
 #   - wind and solar spillage (curtailment) in the balancing dispatch
 #   - mean and standard deviation, across MTUs, of the per-MTU volume-weighted price of the energy transactions
 #     (PostAnalysisWeightedPrice, as in the cluster weighted price analysis)
@@ -14,7 +15,8 @@
 # src/lib/post_analysis/analyses/post_analysis_cluster_error_sweep.jl
 #
 # Run one cluster and storage size (one process at a time - memory):
-#   julia --project=. src/lib/experiments/cluster_error_sweep.jl <cluster> <small|large> [first_seed] [n_seeds]
+#   julia --project=. src/lib/experiments/cluster_error_sweep.jl <cluster> <small|large> [first_seed] [n_seeds] [name]
+# name (default cluster_errors) picks the output folder results/sweep_{name}/.
 
 module ClusterErrorSweep
 
@@ -65,7 +67,10 @@ end
 function Kpis(marketresult, config, time_range)
     transactions = MDS.GetTransactions(marketresult)
     energy = MDS.GetEnergyEconomicIndicatorsForRange(marketresult, time_range).economic_indicators
+    combined = MDS.GetEconomicIndicatorsForRange(marketresult, time_range).economic_indicators
     final = MDS.GetFinalDispatchDecisionsForRange(marketresult, time_range)
+    start_soc = MDS.OpeningSOC(MDS.GetFinalDispatchDecisions(marketresult), time_range)
+    start_soc === nothing && error("no SOC for the MTU before $time_range")
     all(final.Segment .== "Balancing") || error("final dispatch includes non-balancing rows - spillage assumes a locked design")
     prices = W.WeightedPriceByMTU(transactions, time_range, :energy)
     price = W.PriceSummary(prices.price)
@@ -74,6 +79,9 @@ function Kpis(marketresult, config, time_range)
 
     row = Pair{Symbol,Any}[
         :sew => Float64(energy[1, S.SEW]),
+        :combined_sew => Float64(combined[1, S.SEW]),
+        :start_soc => MDS.snap0(Float64(start_soc)),
+        :end_soc => MDS.snap0(Float64(only(final[final.mtu.==time_range.stop, :SOC]))),
         :wind_spillage => MDS.snap0(sum(final[!, "Q_6G_Wind"] .- final[!, "6G_Wind"])),
         :solar_spillage => MDS.snap0(sum(final[!, "Q_7G_Solar"] .- final[!, "7G_Solar"])),
         :price_mean => price[1],
@@ -157,5 +165,6 @@ end;
 
 if abspath(PROGRAM_FILE) == @__FILE__
     ClusterErrorSweep.Run(parse(Int, ARGS[1]), ARGS[2];
-        first_seed=length(ARGS) >= 3 ? parse(Int, ARGS[3]) : 1000, n_seeds=length(ARGS) >= 4 ? parse(Int, ARGS[4]) : 100)
+        first_seed=length(ARGS) >= 3 ? parse(Int, ARGS[3]) : 1000, n_seeds=length(ARGS) >= 4 ? parse(Int, ARGS[4]) : 100,
+        name=length(ARGS) >= 5 ? ARGS[5] : "cluster_errors")
 end

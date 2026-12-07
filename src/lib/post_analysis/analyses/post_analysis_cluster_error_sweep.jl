@@ -22,7 +22,10 @@ const TRADERS = ["peak" => "Peak", "demand_high" => "Demand, high bid", "demand_
 const SEGMENTS = ["decrease" => "wind-decrease MTUs", "increase" => "wind-increase MTUs"]
 
 # column => label, per sheet
-const WELFARE = ["sew" => "SEW, energy segment (€)", "wind_spillage" => "Wind curtailment (MWh)", "solar_spillage" => "Solar curtailment (MWh)"]
+const SEW = ["sew" => "SEW, energy segment (€)", "combined_sew" => "SEW, energy and balancing combined (€)"]
+const STORAGE_LEVELS = ["start_soc" => "Storage entering the analysed period (MWh)", "end_soc" => "Storage at the end of the period (MWh)"]
+const CURTAILMENT = ["wind_spillage" => "Wind curtailment (MWh)", "solar_spillage" => "Solar curtailment (MWh)"]
+const WELFARE = [SEW; STORAGE_LEVELS; CURTAILMENT]
 const PRICES = ["price_mean" => "Mean volume-weighted energy price (€/MWh)", "price_std" => "Standard deviation of the price across MTUs (€/MWh)"]
 const SHARES = ["$(t)_share_$(s)_pct" => "$tl: share of trades in $sl (%)" for (s, sl) in SEGMENTS for (t, tl) in TRADERS]
 const NETS = vcat(["$(t)_net_$(s)_mwh" => "$tl: net traded in $sl (MWh)" for (s, sl) in SEGMENTS for (t, tl) in TRADERS],
@@ -77,7 +80,10 @@ end
 function Interpretation()
     rows = [
         "Scenarios" => "Each seed is one wind forecast error realization (the experiments' own generator at their noiseLevel). The same seed is used for fixed 36 and rolling 36, so differences are paired. Demand is not locked in the balancing MTU. Analysed MTUs 24:167.",
-        "SEW" => "Socioeconomic welfare of the energy segment.",
+        "SEW, energy segment" => "Socioeconomic welfare of the energy segment: the dispatch and transactions before the balancing MTU.",
+        "SEW, combined" => "Socioeconomic welfare of the energy and balancing segments together, i.e. of the final dispatch. It gives no value to energy left in storage.",
+        "Storage levels" => "State of charge in the final dispatch at the end of the MTU before the analysed period and at the end of its last MTU.",
+        "Ties" => "Several dispatches can be equally optimal (e.g. discharging now and running peak later). The solver's choice is arbitrary and moves energy-segment SEW and the peak and storage trades.",
         "Curtailment" => "Available minus dispatched wind / solar in the balancing (final) dispatch.",
         "Price" => "Per MTU the volume-weighted price of the energy-segment transactions; mean and sample standard deviation across the MTUs of one run. The table then summarizes those across seeds.",
         "Trade shares" => "As in balancing_trade_quantities: the agent's net balancing trade in the MTUs where available wind fell (rose) compared with the previous clearing's forecast, over the net of all trading agents in those MTUs. Positive net = injected energy (demand: consumed less). A share can be negative or exceed 100%. Combined demand = high bid + moderate bid.",
@@ -130,8 +136,9 @@ function PerformAnalysis(name::String="cluster_errors"; sweep_dir="results/sweep
     XLSX.writetable(joinpath(output_dir, "cluster_error_sweep.xlsx"), sheets...; overwrite=true)
 
     key = "(boxes: quartiles; ◆: mean)"
-    Figure(df, WELFARE[1:1], joinpath(output_dir, "sew_difference.png"), "SEW, rolling − fixed, paired by seed $key"; difference=true)
-    Figure(df, WELFARE[2:3], joinpath(output_dir, "curtailment.png"), "Curtailment across error realizations $key")
+    Figure(df, SEW, joinpath(output_dir, "sew_difference.png"), "SEW, rolling − fixed, paired by seed $key"; difference=true)
+    Figure(df, STORAGE_LEVELS, joinpath(output_dir, "storage_levels.png"), "Storage levels across error realizations $key")
+    Figure(df, CURTAILMENT, joinpath(output_dir, "curtailment.png"), "Curtailment across error realizations $key")
     Figure(df, PRICES, joinpath(output_dir, "prices.png"), "Price statistics across error realizations $key")
     for (segment, label) in SEGMENTS
         kpis = ["$(t)_share_$(segment)_pct" => "$tl (%)" for (t, tl) in TRADERS]
